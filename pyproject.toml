@@ -1,0 +1,18 @@
+[project]
+name = "radio2playlist"
+version = "0"
+requires-python = ">=3.9"
+dependencies = [
+    "iommi",
+    "Django",
+    "parso",
+    "httpx",
+    "mysqlclient",
+    "gunicorn",
+    "sentry-sdk",
+    "ipython",
+    "spotipy",
+]
+
+[tool.uv]
+package = false
