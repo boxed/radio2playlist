@@ -65,6 +65,8 @@ class Track(R2PModel):
 class Playlist(R2PModel):
     show = ForeignKey(Show, on_delete=RESTRICT, related_name='playlists')
     start_time = DateTimeField(db_index=True)
+    spotify_uri = TextField(default=None, null=True)
+    spotify_url = TextField(default=None, null=True)
 
     def get_absolute_url(self):
         return f'/playlists/{self.pk}/'

@@ -1,9 +1,11 @@
 import os
+from datetime import timedelta
 from urllib.parse import (
     quote_plus,
 )
 
 import httpx
+from django.utils.timezone import now
 
 if __name__ == '__main__':
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'radio2playlist.settings')
@@ -22,6 +24,7 @@ from radio2playlist.models import (
 
 SPOTIFY_AUTH_URL = 'https://accounts.spotify.com/api/token'
 SPOTIFY_API_URL = 'https://api.spotify.com/v1/'
+RADIO2PLAYLIST_USER = 'ojp99mqauro8g0rewqdwgkc3h'
 
 replacements = {
     ('Kenny Loggins', 'Dangerzone'): ('Kenny Loggins', 'Danger zone'),
@@ -77,14 +80,31 @@ def sanitize(name):
     return name.replace("'", '').replace('´', '')
 
 
+def get_client_credentials():
+    """
+    Returns None when Spotify is not configured at all, so the whole Spotify
+    half of this module can quietly do nothing.
+    """
+    client_id = os.environ.get('DOKKU_SPOTIFY_CLIENT_ID')
+    client_secret = os.environ.get('DOKKU_SPOTIFY_SECRET')
+    if not client_id or not client_secret:
+        return None
+    return client_id, client_secret
+
+
 def get_access_token():
+    credentials = get_client_credentials()
+    if credentials is None:
+        return None
+    client_id, client_secret = credentials
+
     auth_response = httpx.post(SPOTIFY_AUTH_URL, data={
         'grant_type': 'client_credentials',
-        'client_id': os.environ['DOKKU_SPOTIFY_CLIENT_ID'],
-        'client_secret': os.environ['DOKKU_SPOTIFY_SECRET'],
+        'client_id': client_id,
+        'client_secret': client_secret,
     })
-    auth_response_data = auth_response.json()
-    return auth_response_data['access_token']
+    auth_response.raise_for_status()
+    return auth_response.json()['access_token']
 
 
 def spotify_search(access_token, q):
@@ -102,6 +122,8 @@ def spotify_search(access_token, q):
 
 def backfill_spotify_ids():
     access_token = get_access_token()
+    if access_token is None:
+        return
 
     def search(artist_name, track_name):
         search_string = f'artist:"{artist_name}" track:"{sanitize(track_name)}"'
@@ -145,6 +167,96 @@ def backfill_spotify_ids():
             break
 
 
+def get_user_access_token():
+    """
+    Access token for the RADIO2PLAYLIST_USER account itself, as opposed to
+    get_access_token() which is only good for public reads like search.
+
+    Returns None when no refresh token is configured, which is the normal
+    state until someone has run authorize_setup.py.
+    """
+    refresh_token = os.environ.get('DOKKU_SPOTIFY_REFRESH_TOKEN')
+    credentials = get_client_credentials()
+    if not refresh_token or credentials is None:
+        return None
+    client_id, client_secret = credentials
+
+    auth_response = httpx.post(SPOTIFY_AUTH_URL, data={
+        'grant_type': 'refresh_token',
+        'refresh_token': refresh_token,
+        'client_id': client_id,
+        'client_secret': client_secret,
+    })
+    auth_response.raise_for_status()
+    return auth_response.json()['access_token']
+
+
+def playlist_track_uris(playlist):
+    uris = []
+    for item in playlist.songs.exclude(track__spotify_uri=None).select_related('track').order_by('start_time'):
+        if item.track.spotify_uri not in uris:
+            uris.append(item.track.spotify_uri)
+    return uris
+
+
+def create_playlists():
+    access_token = get_user_access_token()
+    if access_token is None:
+        return
+
+    headers = {
+        'Authorization': f'Bearer {access_token}',
+        'Content-Type': 'application/json',
+    }
+
+    # Only playlists that are done airing, and that have at least one track we
+    # could actually resolve on Spotify. The rest are skipped by the query, so
+    # they cost nothing to re-check on the next run.
+    playlists = (
+        Playlist.objects
+        .filter(start_time__lt=now() - timedelta(days=1), spotify_uri=None)
+        .filter(songs__track__spotify_uri__isnull=False)
+        .distinct()
+        .order_by('start_time')
+    )
+
+    for playlist in playlists[:10]:
+        uris = playlist_track_uris(playlist)
+        if not uris:
+            continue
+
+        print(f'{playlist} - {len(uris)} tracks')
+
+        r = httpx.post(
+            f'{SPOTIFY_API_URL}users/{RADIO2PLAYLIST_USER}/playlists',
+            headers=headers,
+            json=dict(
+                name=f'{playlist.show.name} {playlist.start_time:%Y-%m-%d}',
+                description=f'{playlist.show.name}, as aired {playlist.start_time:%Y-%m-%d %H:%M}.',
+                public=True,
+            ),
+        )
+        r.raise_for_status()
+        data = r.json()
+
+        # Save before adding tracks, so a failure below can't make us create a
+        # second copy of this playlist on the next run.
+        playlist.spotify_uri = data['uri']
+        playlist.spotify_url = data['external_urls']['spotify']
+        playlist.save()
+
+        for i in range(0, len(uris), 100):
+            r = httpx.post(
+                f'{SPOTIFY_API_URL}playlists/{data["id"]}/tracks',
+                headers=headers,
+                json=dict(uris=uris[i:i + 100]),
+            )
+            r.raise_for_status()
+
+        print(f'     CREATED! {playlist.spotify_url}')
+
+
 if __name__ == '__main__':
     scrape()
     backfill_spotify_ids()
+    create_playlists()
