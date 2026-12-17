@@ -56,6 +56,9 @@ def scrape():
     ).json()
 
     for x in data:
+        if not x:
+            # The feed has an empty entry for a station that reports nothing at the moment
+            continue
         station, _ = Station.objects.get_or_create(code=x['stationCode'])
         show, _ = Show.objects.get_or_create(
             name=x['stationOnAir']['episodeTitle'],
