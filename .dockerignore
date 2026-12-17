@@ -1,0 +1,7 @@
+.git
+.idea
+venv
+.venv
+db.sqlite3
+.cache
+radio2playlist/settings_local.py

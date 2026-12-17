@@ -11,6 +11,10 @@ https://docs.djangoproject.com/en/3.1/ref/settings/
 """
 import os
 from pathlib import Path
+from urllib.parse import (
+    unquote,
+    urlparse,
+)
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -83,16 +87,23 @@ WSGI_APPLICATION = 'radio2playlist.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/3.1/ref/settings/#databases
 
-if os.environ.get('DOKKU_MYSQL_MYSQL_ENV_MYSQL_USER'):
+# Dokku sets DATABASE_URL when the mysql service is linked to the app. The database it names belongs to the
+# service, not to this app, so only the credentials and the host are taken from it.
+if 'DATABASE_URL' in os.environ:
+    database_url = urlparse(os.environ['DATABASE_URL'])
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.mysql',
             'NAME': 'radio2playlist',
-            'USER': os.environ.get('DOKKU_MYSQL_MYSQL_ENV_MYSQL_USER'),
-            'PASSWORD': os.environ.get('DOKKU_MYSQL_MYSQL_ENV_MYSQL_PASSWORD'),
-            'HOST': os.environ.get('DOKKU_MYSQL_MYSQL_PORT_3306_TCP_ADDR'),
+            'USER': unquote(database_url.username or ''),
+            'PASSWORD': unquote(database_url.password or ''),
+            'HOST': database_url.hostname,
+            'PORT': str(database_url.port or ''),
         }
     }
+    # nginx terminates TLS and always sets this header itself. Without it Django thinks requests are plain
+    # HTTP, and rejects every form post because the browser's https Origin doesn't match.
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 else:
     DATABASES = {
         'default': {
@@ -129,8 +140,6 @@ LANGUAGE_CODE = 'en-us'
 TIME_ZONE = 'UTC'
 
 USE_I18N = True
-
-USE_L10N = True
 
 USE_TZ = True
 
